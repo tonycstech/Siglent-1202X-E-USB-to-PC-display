@@ -16,7 +16,7 @@ using namespace Gdiplus;
 enum { WM_PRESENT = WM_APP + 20 };
 enum {
     ID_PANEL = 100, ID_TOPMOST, ID_CLEAN, ID_PAUSE, ID_BACKCOLOR, ID_FRAMECOLOR, ID_DARK, ID_GREEN, ID_ACTUAL,
-    ID_REMPOS, ID_AUTOCON, ID_DISCONNECT, ID_EXIT, ID_COPYPANEL, ID_COPYSCREEN, ID_USB, ID_LAST, ID_ADDRESS,
+    ID_REMPOS, ID_AUTOCON, ID_DISCONNECT, ID_EXIT, ID_LOG, ID_VERSION, ID_USB, ID_LAST, ID_ADDRESS,
     ID_RATE = 200, ID_TRANS = 220, ID_OUTLINE = 240
 };
 static const int TRANS[] = {0, 25, 50, 75, 100};
@@ -29,11 +29,12 @@ static const wchar_t APP[] = L"Scope Display";
 
 // ---------- settings ----------
 struct Config {
-    std::wstring file, port, address;
+    std::wstring file, port = USB_AUTO, address;
     bool rememberPos = true, autoConnect = true, panel = true, topmost = false, clean = false;
     int x = 0, y = 0, w = 0, h = 0;
     COLORREF back = RGB(14, 17, 22), frame = RGB(63, 169, 245);
     int transparency = 50, outline = 1, every = 0, webPort = 6162;
+    bool log = false;
     bool warned = false;
 
     int num(const wchar_t* s, const wchar_t* k, int d) { return (int)GetPrivateProfileIntW(s, k, d, file.c_str()); }
@@ -63,9 +64,23 @@ struct Config {
         std::vector<wchar_t> p(32768);
         GetModuleFileNameW(NULL, p.data(), (DWORD)p.size());
         file = p.data();
-        file = file.substr(0, file.find_last_of(L'\\') + 1) + L"config.ini";
+        const std::wstring dir = file.substr(0, file.find_last_of(L'\\') + 1), mine = dir + L"Siglent config.ini";
+        // Version 1.0 used config.ini, a name the multimeter app used too. LastDevice is only in this app's file,
+        // LastPort only in the other's. If both wrote to one file, only the connection is surely ours.
+        file = mine;
+        if (GetFileAttributesW(mine.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            file = dir + L"config.ini";
+            const bool ours = !str(L"Connection", L"LastDevice", L"").empty(), shared = !str(L"Connection", L"LastPort", L"").empty();
+            if (ours && !shared) read();
+            else if (ours) { port = str(L"Connection", L"LastDevice", USB_AUTO); address = str(L"Connection", L"Address", L""); }
+            file = mine;
+            save();
+        } else read();
+    }
+    void read() {
         port = str(L"Connection", L"LastDevice", USB_AUTO);
         address = str(L"Connection", L"Address", L"");
+        log = num(L"Log", L"Enabled", 0);
         autoConnect = num(L"Connection", L"AutoConnect", 1);
         every = num(L"Connection", L"RefreshEveryMs", 0);
         if (std::find(std::begin(RATES), std::end(RATES), every) == std::end(RATES)) every = 0;
@@ -101,6 +116,7 @@ struct Config {
         put(L"Display", L"Transparency", transparency);
         put(L"Display", L"Outline", outline);
         put(L"OBS", L"Port", webPort);
+        put(L"Log", L"Enabled", log);
     }
 };
 
@@ -189,14 +205,15 @@ static float label(Graphics& g, const std::wstring& s, float px, RectF r, String
 static std::wstring statusText() {
     const bool usb = link_.port() == USB_AUTO;
     const std::wstring p = usb ? L"USB" : link_.port();
+    const std::wstring details = cfg.log ? L"Details are in scope-log.txt" : L"Help > Write log file saves the details";
     switch (state) {
         case LINK_OPENING: return L"Connecting to the scope (" + p + L")...";
         case LINK_NO_VISA: return L"VISA was not found on this PC.\nInstall the 64-bit VISA package.";
         case LINK_NOT_FOUND: return usb ? L"No Siglent scope found on USB, retrying...\nIs it on, and plugged in at its rear USB port?"
                                         : L"Can't reach " + p + L", retrying...";
         case LINK_BUSY: return L"The scope is in use by another program";
-        case LINK_NO_ANSWER: return L"The scope does not answer, retrying...\nDetails are in scope-log.txt";
-        case LINK_BAD_PICTURE: return L"The scope's picture can't be read.\nDetails are in scope-log.txt";
+        case LINK_NO_ANSWER: return L"The scope does not answer, retrying...\n" + details;
+        case LINK_BAD_PICTURE: return L"The scope's picture can't be read.\n" + details;
         case LINK_OK: return L"";
         default: return L"Disconnected\nPick the scope in the Connection menu";
     }
@@ -405,7 +422,7 @@ static INT_PTR CALLBACK addressProc(HWND d, UINT m, WPARAM w, LPARAM) {
 
 static void buildMenu() {
     menu = CreateMenu();
-    HMENU con = CreatePopupMenu(), view = CreatePopupMenu(), opt = CreatePopupMenu(), obs = CreatePopupMenu();
+    HMENU con = CreatePopupMenu(), view = CreatePopupMenu(), opt = CreatePopupMenu(), help = CreatePopupMenu();
     HMENU trans = CreatePopupMenu(), outl = CreatePopupMenu(), rate = CreatePopupMenu();
     AppendMenuW(con, MF_STRING, ID_USB, L"&USB (finds the scope)");
     AppendMenuW(con, MF_STRING, ID_LAST, L"-");
@@ -432,12 +449,13 @@ static void buildMenu() {
     AppendMenuW(view, MF_STRING, ID_GREEN, L"Gr&een screen colors");
     AppendMenuW(opt, MF_STRING, ID_REMPOS, L"Remember window &position");
     AppendMenuW(opt, MF_STRING, ID_AUTOCON, L"&Auto-connect to last scope");
-    AppendMenuW(obs, MF_STRING, ID_COPYPANEL, L"Copy address: with &frame (820 x 526)");
-    AppendMenuW(obs, MF_STRING, ID_COPYSCREEN, L"Copy address: scope &screen only (800 x 480)");
+    AppendMenuW(help, MF_STRING, ID_LOG, L"Write &log file (scope-log.txt)");
+    AppendMenuW(help, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(help, MF_STRING | MF_GRAYED, ID_VERSION, L"Scope Display, version " APP_VERSION);
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)con, L"&Connection");
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)view, L"&View");
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)opt, L"&Options");
-    AppendMenuW(menu, MF_POPUP, (UINT_PTR)obs, L"O&BS");
+    AppendMenuW(menu, MF_POPUP, (UINT_PTR)help, L"&Help");
 }
 static void refreshMenu() {
     auto check = [](int id, bool on) { CheckMenuItem(menu, id, on ? MF_CHECKED : MF_UNCHECKED); };
@@ -449,35 +467,19 @@ static void refreshMenu() {
     EnableMenuItem(menu, ID_DISCONNECT, active.empty() ? MF_GRAYED : MF_ENABLED);
     EnableMenuItem(menu, ID_PAUSE, state == LINK_OK ? MF_ENABLED : MF_GRAYED);
     check(ID_PAUSE, paused); check(ID_PANEL, cfg.panel); check(ID_TOPMOST, cfg.topmost); check(ID_CLEAN, cfg.clean);
-    check(ID_REMPOS, cfg.rememberPos); check(ID_AUTOCON, cfg.autoConnect);
+    check(ID_LOG, cfg.log); check(ID_REMPOS, cfg.rememberPos); check(ID_AUTOCON, cfg.autoConnect);
     for (int i = 0; i < 5; i++) check(ID_TRANS + i, cfg.transparency == TRANS[i]);
     for (int i = 0; i < 3; i++) check(ID_OUTLINE + i, cfg.outline == i);
     for (int i = 0; i < NRATES; i++) check(ID_RATE + i, cfg.every == RATES[i]);
 }
 static void contextMenu(int x, int y) {
     HMENU m = CreatePopupMenu();
-    static const wchar_t* const names[] = {L"&Connection", L"&View", L"&Options", L"O&BS"};
+    static const wchar_t* const names[] = {L"&Connection", L"&View", L"&Options", L"&Help"};
     for (int i = 0; i < 4; i++) AppendMenuW(m, MF_POPUP, (UINT_PTR)GetSubMenu(menu, i), names[i]);
     TrackPopupMenu(m, TPM_RIGHTBUTTON, x, y, 0, wnd, NULL);
     for (int i = 0; i < 4; i++) RemoveMenu(m, 0, MF_BYPOSITION); // the submenus belong to the menu bar
     DestroyMenu(m);
 }
-static void copyAddress(const wchar_t* path) {
-    if (!web.port) {
-        MessageBoxW(wnd, (L"The OBS address is not available, because port " + std::to_wstring(cfg.webPort) +
-            L" is in use.\n\nClose other copies of this program, or change Port under [OBS] in config.ini and start it again.").c_str(), APP, MB_ICONWARNING);
-        return;
-    }
-    const std::wstring u = L"http://127.0.0.1:" + std::to_wstring(web.port) + path;
-    if (!OpenClipboard(wnd)) return;
-    EmptyClipboard();
-    HGLOBAL m = GlobalAlloc(GMEM_MOVEABLE, (u.size() + 1) * 2);
-    memcpy(GlobalLock(m), u.c_str(), (u.size() + 1) * 2);
-    GlobalUnlock(m);
-    if (!SetClipboardData(CF_UNICODETEXT, m)) GlobalFree(m);
-    CloseClipboard();
-}
-
 static void command(int id) {
     if (id >= ID_TRANS && id < ID_TRANS + 5) cfg.transparency = TRANS[id - ID_TRANS];
     else if (id >= ID_OUTLINE && id < ID_OUTLINE + 3) cfg.outline = id - ID_OUTLINE;
@@ -498,8 +500,7 @@ static void command(int id) {
         case ID_CLEAN: cfg.clean = !cfg.clean; applyFrame(); break;
         case ID_BACKCOLOR: if (!pickColor(cfg.back)) return; break;
         case ID_FRAMECOLOR: if (!pickColor(cfg.frame)) return; break;
-        case ID_COPYPANEL: copyAddress(L"/"); return;
-        case ID_COPYSCREEN: copyAddress(L"/screen"); return;
+        case ID_LOG: cfg.log = !cfg.log; log_.enable(cfg.log); break;
         case ID_DARK: cfg.back = RGB(14, 17, 22); cfg.frame = RGB(63, 169, 245); break;
         case ID_GREEN: cfg.back = RGB(0, 255, 0); cfg.frame = RGB(255, 255, 255); cfg.transparency = 0; break; // for a chroma key
         case ID_REMPOS: cfg.rememberPos = !cfg.rememberPos; break;
@@ -595,6 +596,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     ULONG_PTR tok;
     GdiplusStartup(&tok, &gi, NULL);
     cfg.load();
+    log_.enable(cfg.log);
     buildMenu();
 
     WNDCLASSEXW wc = {sizeof wc};

@@ -6,10 +6,12 @@
 #include <windows.h>
 #include <algorithm>
 #include <atomic>
+#include <deque>
 #include <memory>
 #include <string>
 #include <vector>
 #include "bmp.h"
+#include "version.h"
 
 enum { WM_FRAME = WM_APP + 1, WM_LINK };
 enum LinkState { LINK_OFF, LINK_OPENING, LINK_NO_VISA, LINK_NOT_FOUND, LINK_BUSY, LINK_NO_ANSWER, LINK_BAD_PICTURE, LINK_OK };
@@ -52,28 +54,42 @@ struct Visa {
 };
 enum : INT32 { VISA_MAX_CNT = 0x3FFF0006, VISA_TMO = (INT32)0xBFFF0015, VISA_BUSY = (INT32)0xBFFF0072, VISA_LOCKED = (INT32)0xBFFF000F };
 
-// Written next to the program, to find out what a real scope does.
+// What happened lately, to find out what a real scope does. Kept in memory, and written to
+// scope-log.txt next to the program only while the log is switched on in the Help menu.
 class Log {
-    std::string text;
-    int lines = 0;
+    std::deque<std::string> lines;
     DWORD start = GetTickCount();
-public:
-    void add(const std::string& s) {
-        if (lines >= 300) return;
-        lines++;
-        text += std::to_string(GetTickCount() - start) + " ms: " + s + "\r\n";
+    bool on = false;
+    SRWLOCK lock = SRWLOCK_INIT; // used by the window and the reader
+    void write() {
         std::vector<wchar_t> p(32768);
         GetModuleFileNameW(NULL, p.data(), (DWORD)p.size());
         std::wstring f = p.data();
         f = f.substr(0, f.find_last_of(L'\\') + 1) + L"scope-log.txt";
         HANDLE h = CreateFileW(f.c_str(), GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
         if (h == INVALID_HANDLE_VALUE) return;
-        const std::string all = "Scope Display 1.0 log\r\n" + text;
+        std::string all = "Scope Display " APP_VERSION " log\r\n";
+        for (auto& s : lines) all += s;
         DWORD n;
         WriteFile(h, all.data(), (DWORD)all.size(), &n, NULL);
         CloseHandle(h);
     }
+public:
+    void add(const std::string& s) {
+        AcquireSRWLockExclusive(&lock);
+        lines.push_back(std::to_string(GetTickCount() - start) + " ms: " + s + "\r\n");
+        if (lines.size() > 300) lines.pop_front();
+        if (on) write();
+        ReleaseSRWLockExclusive(&lock);
+    }
+    void enable(bool e) {
+        AcquireSRWLockExclusive(&lock);
+        on = e;
+        if (on && !lines.empty()) write(); // includes what led up to this moment
+        ReleaseSRWLockExclusive(&lock);
+    }
 };
+static Log log_;
 inline std::string hex32(INT32 v) { char b[16]; wsprintfA(b, "0x%08X", v); return b; }
 inline std::string narrow(const std::wstring& w) { std::string s; for (wchar_t c : w) s += c < 128 ? (char)c : '?'; return s; }
 
@@ -320,7 +336,7 @@ class Link {
         std::unique_ptr<std::shared_ptr<State>> own((std::shared_ptr<State>*)arg);
         State& s = **own;
         static Visa visa; // stays loaded
-        Log log;
+        Log& log = log_;
         std::string last;
         int fails = 0;
         while (!s.stopped(0)) {

@@ -1,4 +1,5 @@
 #include <windows.h>
+#include "version.h"
 1 ICON "app.ico"
 1 24 "app.manifest"
 2 DIALOGEX 0, 0, 236, 92
@@ -13,11 +14,11 @@ BEGIN
  PUSHBUTTON "Cancel", IDCANCEL, 178, 68, 50, 15
 END
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
+FILEVERSION APP_VERSION_NUMBERS
 BEGIN
  BLOCK "StringFileInfo" BEGIN BLOCK "040904B0" BEGIN
   VALUE "FileDescription", "Scope Display"
-  VALUE "FileVersion", "1.0"
+  VALUE "FileVersion", APP_VERSION
   VALUE "ProductName", "Scope Display"
  END END
  BLOCK "VarFileInfo" BEGIN VALUE "Translation", 0x409, 1200 END
