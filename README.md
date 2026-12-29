@@ -1,5 +1,5 @@
 # Scope Display
-
+Requires VISA runtime drivers installed from siglent webside or use old package i included it will also work.
 Shows the whole screen of a Siglent SDS1202X-E oscilloscope in a window for OBS, next to UT61E Display.
 
 - `build.sh` builds `build/Scope-Display.exe` (64-bit) on Linux with `g++-mingw-w64-x86-64`.
